@@ -189,7 +189,42 @@ app.post(
 
 /* =====================================================
    5. Error handler (phải đặt cuối cùng)
+
+   5a. Log lỗi + toàn bộ chuỗi `cause` TRƯỚC khi giao cho SDK. SDK chỉ log err.message
+       (vd "Invalid or expired access token") và không đưa cause vào onEvent — lý do thật
+       (exp hết hạn, aud lệch realm, kid không có trong JWKS, lỗi fetch JWKS...) nằm ở
+       err.cause. Middleware này chỉ log rồi next(err): KHÔNG ghi response, nên việc trả lỗi
+       + ký response vẫn do shield.errorHandler() quyết định như cũ. Áp dụng cho MỌI exception.
 ===================================================== */
+const util = require("util");
+
+const describeCause = (cause) =>
+  cause instanceof Error
+    ? util.inspect(cause, { depth: 5 }) // gồm stack + cause lồng nhau (Error.cause)
+    : typeof cause === "string"
+      ? cause
+      : util.inspect(cause, { depth: 5 });
+
+app.use((err, req, res, next) => {
+  const causes = [];
+  for (let c = err?.cause, i = 0; c !== undefined && c !== null && i < 10; c = c?.cause, i++) {
+    causes.push(describeCause(c));
+    if (!(c instanceof Error)) break; // chuỗi/obj thường không có cause lồng tiếp
+  }
+
+  console.error(
+    `[${new Date().toISOString()}] ${req.method} ${req.originalUrl} -> ${err?.name || "Error"}` +
+      (err?.code ? ` [${err.code}]` : "") +
+      (err?.status ? ` (${err.status})` : "") +
+      `: ${err?.message}` +
+      (causes.length ? "\n  cause: " + causes.join("\n  cause: ") : "")
+  );
+  // Lỗi không phải CShield (lỗi code app) → in thêm stack để debug.
+  if (!err?.code?.startsWith?.("CSHIELD_") && err?.stack) console.error(err.stack);
+
+  next(err);
+});
+
 app.use(shield.errorHandler());
 
 /* =====================================================
